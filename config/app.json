@@ -1,6 +1,11 @@
 {
-  "appName": "Web App",
-  "packageName": "com.example.webapp",
-  "orientation": "auto",
-  "permissions": ["internet", "network_state"]
+  "appName": "Tdy mouse pro",
+  "packageName": "com.web2apk.tdymouseprot8wu",
+  "orientation": "landscape",
+  "permissions": [
+    "notification",
+    "file_manager",
+    "wifi_state",
+    "wake_lock"
+  ]
 }

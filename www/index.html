@@ -1,11 +1,514 @@
-<!DOCTYPE html>
-<html>
-<head>
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0">
-    <meta http-equiv="Refresh" content="0; url='https://example.com/'" />
-    <script>window.location.replace("https://example.com/");</script>
-</head>
-<body style="margin:0;padding:0;background-color:#ffffff;display:flex;justify-content:center;align-items:center;height:100vh;font-family:sans-serif;">
-    Redirecting...
-</body>
-</html>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.ted.mobiladormapper">
+
+    <!-- Izin tampil di atas layar game -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <application
+        android:allowBackup="true"
+        android:label="Ted Mobilador Mapper"
+        android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Service inti untuk baca keyboard & injeksi sentuhan -->
+        <service
+            android:name=".MobiladorAccessibilityService"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+    </application>
+</manifest>
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRequestFilterKeyEvents|flagRetrieveInteractiveWindows"
+    android:canPerformGestures="true"
+    android:canRequestFilterKeyEvents="true"
+    android:notificationTimeout="10" />
+package com.ted.mobiladormapper
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.PointF
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityEvent
+
+class MobiladorAccessibilityService : AccessibilityService() {
+
+    companion object {
+        var instance: MobiladorAccessibilityService? = null
+
+        // Pengaturan sensitivitas (bisa disesuaikan lewat UI)
+        var sensitivityX: Float = 1.2f
+        var sensitivityY: Float = 1.75f // Mengikuti feel Y-axis tinggi ala Nebula
+    }
+
+    // Mapping tombol keyboard -> koordinat layar (contoh resolusi 1080x2400)
+    private val keyMap = mutableMapOf(
+        KeyEvent.KEYCODE_CAPS_LOCK to PointF(350f, 650f), // Lari (Sprint)
+        KeyEvent.KEYCODE_SHIFT_LEFT to PointF(350f, 650f),// Cadangan Lari
+        KeyEvent.KEYCODE_E to PointF(1850f, 820f),        // Gloo Wall
+        KeyEvent.KEYCODE_R to PointF(1950f, 450f),        // Ganti Senjata
+        KeyEvent.KEYCODE_Q to PointF(1750f, 450f)         // Reload
+    )
+
+    // Titik tengah area kamera (sisi kanan layar)
+    private var cameraCenterX = 1600f
+    private var cameraCenterY = 540f
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Tidak perlu diproses berat agar FPS tetap ringan
+    }
+
+    override fun onInterrupt() {
+        instance = null
+    }
+
+    // Menangkap input dari keyboard USB (Raiku K28)
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val targetPoint = keyMap[event.keyCode]
+            if (targetPoint != null) {
+                performTap(targetPoint.x, targetPoint.y)
+                return true // Mencegah tombol mengirim karakter ke sistem
+            }
+        }
+        return super.onKeyEvent(event)
+    }
+
+    // Fungsi tap cepat untuk tombol aksi (Lari, Gloo Wall, Reload, dll.)
+    fun performTap(x: Float, y: Float, durationMs: Long = 25L) {
+        val path = Path().apply {
+            moveTo(x, y)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        dispatchGesture(gesture, null, null)
+    }
+
+    // Fungsi geser kamera berdasarkan delta gerakan mouse fisik
+    fun performCameraSwipe(deltaX: Float, deltaY: Float) {
+        val endX = (cameraCenterX + deltaX * sensitivityX).coerceIn(1100f, 2200f)
+        val endY = (cameraCenterY + deltaY * sensitivityY).coerceIn(150f, 950f)
+
+        val path = Path().apply {
+            moveTo(cameraCenterX, cameraCenterY)
+            lineTo(endX, endY)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 16L) // ~60Hz interval
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        dispatchGesture(gesture, null, null)
+    }
+}
+package com.ted.mobiladormapper
+
+import android.content.Context
+import android.view.MotionEvent
+import android.view.View
+
+class MouseCaptureOverlayView(context: Context) : View(context) {
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+    }
+
+    // Dipanggil otomatis saat pointer mouse dikunci (Aim Mode)
+    override fun onCapturedPointerEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x
+                val dy = event.y
+                if (dx != 0f || dy != 0f) {
+                    MobiladorAccessibilityService.instance?.performCameraSwipe(dx, dy)
+                }
+                return true
+            }
+            MotionEvent.ACTION_BUTTON_PRESS -> {
+                if (event.actionButton == MotionEvent.BUTTON_PRIMARY) {
+                    // Klik kiri mouse -> tombol tembak di layar
+                    MobiladorAccessibilityService.instance?.performTap(2050f, 750f, 60L)
+                    return true
+                }
+            }
+        }
+        return super.onCapturedPointerEvent(event)
+    }
+}
+package com.ted.mobiladormapper
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Button
+import android.widget.LinearLayout
+import androidx.appcompat.app.AppCompatActivity
+
+class MainActivity : AppCompatActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 48, 48, 48)
+        }
+
+        val btnOverlay = Button(this).apply {
+            text = "1. Izinkan Tampil di Atas Aplikasi"
+            setOnClickListener {
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    startActivity(intent)
+                }
+            }
+        }
+
+        val btnAccessibility = Button(this).apply {
+            text = "2. Aktifkan Accessibility Keymapper"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+
+        layout.addView(btnOverlay)
+        layout.addView(btnAccessibility)
+        setContentView(layout)
+    }
+}
+package com.ted.mobiladormapper
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.PointF
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+
+class MultiTouchController(
+    private val service: AccessibilityService
+) {
+    private val handler = Handler(Looper.getMainLooper())
+
+    // Pusat & radius analog kiri (disesuaikan ke layar landscape)
+    private val analogCenter = PointF(340f, 820f)
+    private val analogRadius = 115f
+
+    // Status tombol arah yang sedang ditahan
+    private val pressedDirs = mutableSetOf<Int>()
+    private var analogStroke: GestureDescription.StrokeDescription? = null
+    private var currentAnalogPos = PointF(analogCenter.x, analogCenter.y)
+    private var analogActive = false
+
+    // Status kamera mouse
+    private val cameraCenter = PointF(1620f, 540f)
+    private var cameraStroke: GestureDescription.StrokeDescription? = null
+    private var currentCameraPos = PointF(cameraCenter.x, cameraCenter.y)
+    private var cameraActive = false
+    private var lastCameraMoveTime = 0L
+
+    private val tickRunnable = object : Runnable {
+        override fun run() {
+            updateAnalogStream()
+            releaseCameraIfIdle()
+            if (analogActive || cameraActive) {
+                handler.postDelayed(this, 16L) // ~60 Hz
+            }
+        }
+    }
+
+    fun onDirectionKey(keyCode: Int, isDown: Boolean): Boolean {
+        if (keyCode !in setOf(
+                KeyEvent.KEYCODE_W,
+                KeyEvent.KEYCODE_A,
+                KeyEvent.KEYCODE_S,
+                KeyEvent.KEYCODE_D
+            )
+        ) return false
+
+        if (isDown) pressedDirs.add(keyCode) else pressedDirs.remove(keyCode)
+
+        if (pressedDirs.isNotEmpty()) {
+            if (!analogActive) {
+                analogActive = true
+                currentAnalogPos.set(analogCenter.x, analogCenter.y)
+                startAnalogStroke()
+                scheduleTick()
+            } else {
+                updateAnalogStream()
+            }
+        } else if (analogActive) {
+            endAnalogStroke()
+            analogActive = false
+        }
+        return true
+    }
+
+    private fun computeAnalogTarget(): PointF {
+        var dx = 0f
+        var dy = 0f
+        if (KeyEvent.KEYCODE_W in pressedDirs) dy -= 1f
+        if (KeyEvent.KEYCODE_S in pressedDirs) dy += 1f
+        if (KeyEvent.KEYCODE_A in pressedDirs) dx -= 1f
+        if (KeyEvent.KEYCODE_D in pressedDirs) dx += 1f
+
+        if (dx != 0f && dy != 0f) {
+            val inv = 0.70710677f
+            dx *= inv
+            dy *= inv
+        }
+        return PointF(
+            analogCenter.x + dx * analogRadius,
+            analogCenter.y + dy * analogRadius
+        )
+    }
+
+    private fun startAnalogStroke() {
+        val path = Path().apply { moveTo(analogCenter.x, analogCenter.y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 16L, true)
+        analogStroke = stroke
+        dispatchCombined(stroke, null, null)
+    }
+
+    private fun updateAnalogStream() {
+        if (!analogActive) return
+        val prev = analogStroke ?: return
+        val target = computeAnalogTarget()
+
+        val path = Path().apply {
+            moveTo(currentAnalogPos.x, currentAnalogPos.y)
+            lineTo(target.x, target.y)
+        }
+        currentAnalogPos.set(target.x, target.y)
+
+        val nextStroke = prev.continueStroke(path, 0L, 16L, true)
+        analogStroke = nextStroke
+        dispatchCombined(nextStroke, null, null)
+    }
+
+    private fun endAnalogStroke() {
+        val prev = analogStroke ?: return
+        val path = Path().apply {
+            moveTo(currentAnalogPos.x, currentAnalogPos.y)
+            lineTo(analogCenter.x, analogCenter.y)
+        }
+        val finalStroke = prev.continueStroke(path, 0L, 16L, false)
+        analogStroke = null
+        currentAnalogPos.set(analogCenter.x, analogCenter.y)
+        dispatchCombined(finalStroke, null, null)
+    }
+
+    fun onMouseDelta(deltaX: Float, deltaY: Float, sensX: Float, sensY: Float) {
+        lastCameraMoveTime = System.currentTimeMillis()
+        val targetX = (currentCameraPos.x + deltaX * sensX).coerceIn(1150f, 2220f)
+        val targetY = (currentCameraPos.y + deltaY * sensY).coerceIn(140f, 960f)
+
+        val path = Path().apply {
+            moveTo(currentCameraPos.x, currentCameraPos.y)
+            lineTo(targetX, targetY)
+        }
+        currentCameraPos.set(targetX, targetY)
+
+        val stroke = if (!cameraActive || cameraStroke == null) {
+            cameraActive = true
+            GestureDescription.StrokeDescription(path, 0L, 16L, true)
+        } else {
+            cameraStroke!!.continueStroke(path, 0L, 16L, true)
+        }
+        cameraStroke = stroke
+        dispatchCombined(null, stroke, null)
+        scheduleTick()
+    }
+
+    private fun releaseCameraIfIdle() {
+        if (!cameraActive) return
+        if (System.currentTimeMillis() - lastCameraMoveTime > 90L) {
+            val prev = cameraStroke
+            if (prev != null) {
+                val path = Path().apply { moveTo(currentCameraPos.x, currentCameraPos.y) }
+                val endStroke = prev.continueStroke(path, 0L, 16L, false)
+                dispatchCombined(null, endStroke, null)
+            }
+            cameraStroke = null
+            cameraActive = false
+            currentCameraPos.set(cameraCenter.x, cameraCenter.y)
+        }
+    }
+
+    // Tap tombol aksi (Caps Lock/Shift, E, R, Q, tembak) tanpa memutus analog/kamera
+    fun tapAction(x: Float, y: Float, durationMs: Long = 30L) {
+        val path = Path().apply { moveTo(x, y) }
+        val actionStroke = GestureDescription.StrokeDescription(path, 0L, durationMs, false)
+        dispatchCombined(null, null, actionStroke)
+    }
+
+    private fun dispatchCombined(
+        analog: GestureDescription.StrokeDescription?,
+        camera: GestureDescription.StrokeDescription?,
+        action: GestureDescription.StrokeDescription?
+    ) {
+        val builder = GestureDescription.Builder()
+        var count = 0
+        if (analog != null) { builder.addStroke(analog); count++ }
+        if (camera != null) { builder.addStroke(camera); count++ }
+        if (action != null) { builder.addStroke(action); count++ }
+        if (count > 0) {
+            service.dispatchGesture(builder.build(), null, null)
+        }
+    }
+
+    private fun scheduleTick() {
+        handler.removeCallbacks(tickRunnable)
+        handler.postDelayed(tickRunnable, 16L)
+    }
+}
+package com.ted.mobiladormapper
+
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.TextView
+
+class FloatingHudService : Service() {
+
+    private lateinit var windowManager: WindowManager
+    private val hudViews = mutableListOf<View>()
+
+    data class HudItem(
+        val keyTag: String,
+        val label: String,
+        val defaultX: Int,
+        val defaultY: Int,
+        val sizePx: Int = 96
+    )
+
+    private val defaultItems = listOf(
+        HudItem("WASD", "WASD", 260, 740, 150),
+        HudItem("RUN", "CAP", 320, 560, 92),
+        HudItem("E", "E", 1780, 760, 92),
+        HudItem("R", "R", 1900, 420, 92),
+        HudItem("Q", "Q", 1720, 420, 92),
+        HudItem("FIRE", "FIRE", 1980, 720, 112)
+    )
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val prefs = getSharedPreferences("hud_layout", Context.MODE_PRIVATE)
+
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        defaultItems.forEach { item ->
+            val x = prefs.getInt("${item.keyTag}_x", item.defaultX)
+            val y = prefs.getInt("${item.keyTag}_y", item.defaultY)
+
+            val params = WindowManager.LayoutParams(
+                item.sizePx,
+                item.sizePx,
+                overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                this.x = x
+                this.y = y
+            }
+
+            val badge = TextView(this).apply {
+                text = item.label
+                setTextColor(Color.WHITE)
+                textSize = if (item.sizePx > 120) 13f else 11f
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.argb(120, 20, 130, 255))
+                    setStroke(3, Color.argb(230, 160, 220, 255))
+                }
+            }
+
+            var initialX = 0
+            var initialY = 0
+            var touchX = 0f
+            var touchY = 0f
+
+            badge.setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initialX = params.x
+                        initialY = params.y
+                        touchX = event.rawX
+                        touchY = event.rawY
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        params.x = initialX + (event.rawX - touchX).toInt()
+                        params.y = initialY + (event.rawY - touchY).toInt()
+                        windowManager.updateViewLayout(v, params)
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        prefs.edit()
+                            .putInt("${item.keyTag}_x", params.x)
+                            .putInt("${item.keyTag}_y", params.y)
+                            .apply()
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            windowManager.addView(badge, params)
+            hudViews.add(badge)
+        }
+    }
+
+    override fun onDestroy() {
+        hudViews.forEach { view ->
+            runCatching { windowManager.removeView(view) }
+        }
+        hudViews.clear()
+        super.onDestroy()
+    }
+}
